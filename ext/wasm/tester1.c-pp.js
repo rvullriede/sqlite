@@ -3117,6 +3117,58 @@ T.g('sqlite3.oo1')
   })/*custom collation*/
 
 ////////////////////////////////////////////////////////////////////////
+  .t({
+    name: 'transaction()/savepoint() rethrow the callback error',
+    test: function(sqlite3){
+      const db = new sqlite3.oo1.DB(':memory:');
+      const isAutocommit = ()=>0!==capi.sqlite3_get_autocommit(db);
+      const insertTooBig = ()=>{
+        db.exec("insert into t(a) values(randomblob(20000))");
+      };
+      const fail = ()=>{throw new Error("callback failed")};
+      try{
+        db.exec("pragma max_page_count=3; create table t(a)");
+        /* SQLITE_FULL makes SQLite roll back the whole transaction
+           itself, so there is nothing left to roll back. */
+        T.mustThrowMatching(()=>db.transaction(insertTooBig), capi.SQLITE_FULL)
+          .assert(isAutocommit())
+          .mustThrowMatching(()=>db.savepoint(insertTooBig), capi.SQLITE_FULL)
+          .assert(isAutocommit())
+          .mustThrowMatching(()=>db.savepoint(()=>db.savepoint(insertTooBig)),
+                             capi.SQLITE_FULL)
+          .assert(isAutocommit())
+          .mustThrowMatching(()=>db.transaction(()=>db.savepoint(insertTooBig)),
+                             capi.SQLITE_FULL)
+          .assert(isAutocommit());
+        /* A savepoint which is still open is rolled back, leaving the
+           enclosing transaction open. */
+        db.transaction(()=>{
+          T.mustThrowMatching(()=>db.savepoint(()=>{
+            db.exec("insert into t(a) values(1)");
+            fail();
+          }), "callback failed")
+            .assert(!isAutocommit())
+            .assert(0===db.selectValue("select count(*) from t"));
+        });
+        /* A failing rollback must not replace the callback's error. */
+        db.transaction(()=>{
+          T.mustThrowMatching(()=>db.savepoint(()=>{
+            db.exec("release oo1");
+            fail();
+          }), "callback failed")
+            .assert(!isAutocommit());
+        });
+        T.mustThrowMatching(()=>db.transaction(()=>{
+          db.close();
+          fail();
+        }), "callback failed");
+      }finally{
+        db.close();
+      }
+    }
+  })/*transaction()/savepoint() error propagation*/
+
+////////////////////////////////////////////////////////////////////////
   .t('Close db', function(sqlite3){
     T.assert(this.db).assert(wasm.isPtr(this.db.pointer));
     //wasm.sqlite3__wasm_db_reset(this.db); // will leak virtual tables!
