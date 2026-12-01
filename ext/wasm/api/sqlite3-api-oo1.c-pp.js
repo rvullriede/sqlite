@@ -567,7 +567,7 @@ sqlite3ApiBootstrap.initializers.push(function(sqlite3){
   /**
      Internal helper for transaction() and savepoint(). Runs the given
      rollback SQL if db is still open and still has an open
-     transaction. Some errors, e.g. SQLITE_FULL, make SQLite roll back
+     transaction. Some errors, e.g. SQLITE_FULL, can make SQLite roll back
      the whole transaction itself, in which case there is nothing left
      to roll back. Any error from the rollback is ignored so that the
      caller can rethrow the exception which triggered it.
@@ -1726,7 +1726,9 @@ sqlite3ApiBootstrap.initializers.push(function(sqlite3){
        rolls back or commits the transaction, depending on whether the
        callback throws. The callback is passed this db object as its
        only argument. On success, returns the result of the
-       callback. Throws on error.
+       callback. Throws on error. If the callback throws, its
+       exception is rethrown, and any error from the rollback is
+       ignored.
 
        Transactions may not be nested, so this will throw if it is
        called recursively. For nested transactions, use the
@@ -1775,7 +1777,8 @@ sqlite3ApiBootstrap.initializers.push(function(sqlite3){
         this.exec("RELEASE oo1");
         return rc;
       }catch(e){
-        rollbackIfOpen(this, "ROLLBACK to SAVEPOINT oo1; RELEASE SAVEPOINT oo1");
+        rollbackIfOpen(this, "ROLLBACK to SAVEPOINT oo1; "
+                       +"RELEASE SAVEPOINT oo1");
         throw e;
       }
     },

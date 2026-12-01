@@ -3123,13 +3123,14 @@ T.g('sqlite3.oo1')
       const db = new sqlite3.oo1.DB(':memory:');
       const isAutocommit = ()=>0!==capi.sqlite3_get_autocommit(db);
       const insertTooBig = ()=>{
-        db.exec("insert into t(a) values(randomblob(20000))");
+        db.exec("insert into t(a) values(randomblob(500000))");
       };
       const fail = ()=>{throw new Error("callback failed")};
       try{
-        db.exec("pragma max_page_count=3; create table t(a)");
+        db.exec("create table t(a); create table u(a unique); "
+                +"insert into u values(1); pragma max_page_count=3");
         /* SQLITE_FULL makes SQLite roll back the whole transaction
-           itself, so there is nothing left to roll back. */
+           here, so there is nothing left to roll back. */
         T.mustThrowMatching(()=>db.transaction(insertTooBig), capi.SQLITE_FULL)
           .assert(isAutocommit())
           .mustThrowMatching(()=>db.savepoint(insertTooBig), capi.SQLITE_FULL)
@@ -3140,15 +3141,33 @@ T.g('sqlite3.oo1')
           .mustThrowMatching(()=>db.transaction(()=>db.savepoint(insertTooBig)),
                              capi.SQLITE_FULL)
           .assert(isAutocommit());
+        /* ON CONFLICT ROLLBACK does the same without any pragma. */
+        const insertDuplicate = ()=>{
+          db.exec("insert or rollback into u values(1)");
+        };
+        T.mustThrowMatching(()=>db.transaction(insertDuplicate),
+                            capi.SQLITE_CONSTRAINT_UNIQUE)
+          .assert(isAutocommit())
+          .mustThrowMatching(()=>db.savepoint(insertDuplicate),
+                             capi.SQLITE_CONSTRAINT_UNIQUE)
+          .assert(isAutocommit());
+        /* A top-level savepoint is rolled back and released. */
+        T.mustThrowMatching(()=>db.savepoint(()=>{
+          db.exec("insert into t(a) values(1)");
+          fail();
+        }), "callback failed")
+          .assert(isAutocommit())
+          .assert(0===db.selectValue("select count(*) from t"));
         /* A savepoint which is still open is rolled back, leaving the
-           enclosing transaction open. */
+           enclosing transaction and its own rows open. */
         db.transaction(()=>{
+          db.exec("insert into t(a) values(0)");
           T.mustThrowMatching(()=>db.savepoint(()=>{
             db.exec("insert into t(a) values(1)");
             fail();
           }), "callback failed")
             .assert(!isAutocommit())
-            .assert(0===db.selectValue("select count(*) from t"));
+            .assert(1===db.selectValue("select count(*) from t"));
         });
         /* A failing rollback must not replace the callback's error. */
         db.transaction(()=>{
@@ -3166,7 +3185,7 @@ T.g('sqlite3.oo1')
         db.close();
       }
     }
-  })/*transaction()/savepoint() error propagation*/
+  })/*transaction()/savepoint() rethrow the callback error*/
 
 ////////////////////////////////////////////////////////////////////////
   .t('Close db', function(sqlite3){
